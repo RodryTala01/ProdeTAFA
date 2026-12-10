@@ -58,7 +58,7 @@ it('segment plenos count only the segment and unknown scoring stays null',async(
 });
 it('shows finished Copa Total mini-date duels with their official scores, without knockout confirmation',async()=>{
  db.exec(`INSERT INTO rounds(id,name,category,status) VALUES (4,'Fecha 1 Copas','COPA','finished');
- INSERT INTO competition_stages(id,competition_id,code,name,stage_type,sequence) VALUES (5,2,'GRUPOS','Grupos','ROUND_ROBIN_GROUPS',1);
+ INSERT INTO competition_stages(id,competition_id,code,name,stage_type,sequence) VALUES (5,2,'GRUPOS','Grupos','ROUND_ROBIN_GROUPS',2);
  INSERT INTO competition_round_links(id,competition_id,stage_id,round_id,sequence) VALUES (5,2,5,4,1);
  INSERT INTO competition_round_segments(id,round_link_id,code,name,sequence) VALUES (50,5,'MINI_1','Mini fecha 1',1);
  INSERT INTO competition_encounters(id,stage_id,round_link_id,segment_id,slot_key,entry_a_id,entry_b_id,status)
