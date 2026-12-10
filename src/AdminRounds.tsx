@@ -70,6 +70,7 @@ export default function AdminRounds() {
   const [roundPanel,setRoundPanel]=useState<'matches'|'submissions'|'ranking'|'corrections'>('matches');
   const [detailLoading, setDetailLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
+  const [providerPending, setProviderPending] = useState(false);
   const detailVersion = useRef(0);
   const searchStart = useRef<HTMLInputElement>(null);
   const searchVersion=useRef(0);
@@ -184,10 +185,11 @@ export default function AdminRounds() {
       if(searchVersion.current!==version)return;
       setFixtures([...data.fixtures].sort((a,b)=>+utcDate(a.kickoffAt) - +utcDate(b.kickoffAt)));
       setHasSearched(true);
+      setProviderPending(Boolean(data.pending));
       setPendingSearch(data.pending&&attempt<20?{from,to,version,attempt:attempt+1}:null);
       setSuccess(data.pending
         ?`${data.fixtures.length} partidos disponibles. Faltan cargar ${data.pendingDates?.length??'algunos'} días de la semana elegida. ${attempt<20?'Esperando la adquisición de Promiedos; se actualiza automáticamente.':'La adquisición sigue pendiente. Volvé a buscar para consultar su estado.'}`
-        :data.fixtures.length?`${data.fixtures.length} partidos encontrados.`:'No se encontraron partidos en ese rango.');
+        :data.fixtures.length?`${data.fixtures.length} partidos encontrados.`:'El proveedor aún no tiene partidos con horarios verificados para este rango. No significa que no haya encuentros programados; probá otra vez más cerca de la fecha.');
     }catch(caught){if(searchVersion.current===version){setPendingSearch(null);setError(caught instanceof Error?caught.message:'No se pudieron buscar partidos');}}
     finally{if(searchVersion.current===version)setSearching(false);}
   }
@@ -199,10 +201,10 @@ export default function AdminRounds() {
   },[pendingSearch]);
   useEffect(()=>()=>{searchVersion.current++;},[]);
   function changeSearchFrom(value:string){
-    searchVersion.current++;setPendingSearch(null);setSearching(false);setFixtures([]);setHasSearched(false);setSuccess('');setSearchFrom(value);
+    searchVersion.current++;setPendingSearch(null);setSearching(false);setFixtures([]);setHasSearched(false);setProviderPending(false);setSuccess('');setSearchFrom(value);
     if(value)setSearchTo(shiftCalendarDate(value,6));
   }
-  function changeSearchTo(value:string){searchVersion.current++;setPendingSearch(null);setSearching(false);setFixtures([]);setHasSearched(false);setSuccess('');setSearchTo(value);}
+  function changeSearchTo(value:string){searchVersion.current++;setPendingSearch(null);setSearching(false);setFixtures([]);setHasSearched(false);setProviderPending(false);setSuccess('');setSearchTo(value);}
 
   async function addFixture(fixture: Fixture, matchType: 'NORMAL' | 'PENALTIES_ONLY') {
     if (!selected) return;
@@ -329,7 +331,8 @@ export default function AdminRounds() {
                   <label><span>Hasta</span><input type="date" value={searchTo} onChange={(event) => changeSearchTo(event.target.value)} required /></label>
                   <button className="button button--primary" disabled={searching}>{searching ? 'Buscando…' : 'Buscar semana'}</button>
                 </form>
-                {hasSearched && !fixtures.length && <p>No hay partidos en este rango. Probá otras fechas.</p>}
+                {hasSearched && !fixtures.length && providerPending && <p role="status">La búsqueda todavía está cargando datos de Promiedos. No se puede confirmar que no haya partidos en este período.</p>}
+                {hasSearched && !fixtures.length && !providerPending && <p>Promiedos todavía no ofrece encuentros con horarios verificados para este período. Es posible que el calendario aún no esté publicado por el proveedor; probá más cerca de la fecha.</p>}
                 {fixtures.length > 0 && (
                   <>
                     <input className="fixture-filter" value={searchText} onChange={(event) => setSearchText(event.target.value)} aria-label="Filtrar partidos" placeholder="Equipo, liga o país…" />
