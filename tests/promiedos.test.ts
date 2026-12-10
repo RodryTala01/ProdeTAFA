@@ -212,6 +212,20 @@ it('misses request acquisition; expired game preserves previous sporting result 
  expect((await syncRoundResults(1,env())).warnings).toHaveLength(1);
  expect(db.prepare('SELECT * FROM matches').get()).toEqual(before);expect(fetch).not.toHaveBeenCalled();
 });
+it('precarga dos semanas de calendario de Argentina, incluso el 19/12 desde el 10/12',async()=>{
+ vi.useFakeTimers({toFake:['Date']});
+ try{
+  vi.setSystemTime(new Date('2026-12-10T15:00:00Z'));
+  const result=await handlePromiedosCache(new Request('https://local/api/internal/promiedos-cache/work',{headers:{authorization:'Bearer '+ingestionToken}}),ingestionEnv());
+  expect(result?.status).toBe(200);
+  const plan=await result!.json() as {days:string[]};
+  expect(plan.days).toHaveLength(14);
+  expect(plan.days[0]).toBe('2026-12-10');
+  expect(plan.days).toContain('2026-12-19');
+  expect(plan.days.at(-1)).toBe('2026-12-23');
+ }finally{vi.useRealTimers();}
+});
+
 it('work plan exposes provider IDs only, excludes future, finished and manually corrected matches',async()=>{
  insert();db.exec("UPDATE rounds SET status='open'; UPDATE matches SET kickoff_at=datetime('now','-30 minutes')");
  const request=()=>new Request('https://local/api/internal/promiedos-cache/work',{headers:{authorization:'Bearer '+ingestionToken}});

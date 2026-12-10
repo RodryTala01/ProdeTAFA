@@ -147,7 +147,9 @@ export async function getPromiedosWorkPlan(db:D1Database) {
     if (!fresh) days.add(date);
   }
   for (const row of pending.results ?? []) (row.kind === 'day' ? days : games).add(row.cache_key);
-  for (let offset=0; offset<7; offset++) {
+  // Keep two weeks of fixture dates ready for Admin: future cup/league dates
+  // (e.g. Dec 19 when today's Dec 10) must not wait for a manual cache miss.
+  for (let offset=0; offset<14; offset++) {
     const date = shiftCalendarDate(today, offset);
     const fresh = await db.prepare(`SELECT 1 AS ok FROM promiedos_cache WHERE kind='day' AND cache_key=?
       AND julianday(expires_at)>julianday('now') AND ${verifiedDay}`).bind(date).first();
