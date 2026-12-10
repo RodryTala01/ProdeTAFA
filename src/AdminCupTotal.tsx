@@ -28,6 +28,11 @@ type Context = {
   }[];
   lastConfiguration: null | { configurationMode: string; randomSeed?: number };
 };
+type PlayedRoundRecovery = {
+  ok: boolean; roundId:number;sequence:number;roundName:string;roundStatus:string;matchIds:number[];
+  finalizedCount:number;existingLinkId:number|null;segmentCount:number;savedMatchCount:number;
+  encounterCount:number;assignedEncounters:number;wouldCreateLink:boolean;wouldCreateSegments:boolean;alreadyComplete:boolean;
+};
 type TableGroup = {
   id: number;
   code: string;
@@ -73,6 +78,9 @@ export default function AdminCupTotal({
   const ko = competition.stages
     .filter((s) => s.stageType === 'KNOCKOUT')
     .sort((a, b) => a.sequence - b.sequence);
+  const [repairRoundId,setRepairRoundId]=useState('');
+  const [repairSequence,setRepairSequence]=useState(1);
+  const [repairPreview,setRepairPreview]=useState<PlayedRoundRecovery|null>(null);
   const [drawPreview,setDrawPreview]=useState<null|{randomSeed:number;groupSizes:number[];groups:Array<{code:string;name:string;userIds:string[];participants:Array<{userId:string;fullName:string}>}>}>(null);
   const [tab, setTab] = useState('Resumen'),
     [ctx, setCtx] = useState<Context | null>(null),
@@ -299,6 +307,37 @@ export default function AdminCupTotal({
           >
             Actualizar Copa Total
           </button>
+          <details>
+            <summary>Recuperar vinculación de una Fecha de Copas ya jugada</summary>
+            <p>Uso excepcional: si la Fecha ya terminó y sus 12 resultados están finalizados, se pueden recuperar las mini-fechas y sus enfrentamientos sin cambiar pronósticos, puntajes ni sorteos.</p>
+            <label className="field">Fecha de Copas
+              <select value={repairRoundId} disabled={locked} onChange={e=>{setRepairRoundId(e.target.value);setRepairPreview(null);}}>
+                <option value="">Elegir Fecha</option>
+                {rounds.filter(r=>r.category==='COPA').map(r=><option key={r.id} value={r.id}>{r.name} · {r.status}</option>)}
+              </select>
+            </label>
+            <label className="field">Tramo de grupos de Copa Total
+              <select value={repairSequence} disabled={locked} onChange={e=>{setRepairSequence(Number(e.target.value));setRepairPreview(null);}}>
+                <option value={1}>Primera Fecha (mini-fechas 1, 2 y 3)</option>
+                <option value={2}>Segunda Fecha (mini-fechas 4, 5 y 6)</option>
+              </select>
+            </label>
+            <button type="button" className="button button--secondary" disabled={locked||!repairRoundId} onClick={()=>void run(async()=>{
+              const result=await cupApi<PlayedRoundRecovery>(`${cupAdmin}/stages/${stage.id}/total/recover-played-round?roundId=${repairRoundId}&sequence=${repairSequence}`);
+              setRepairPreview(result);
+            })}>Revisar recuperación sin modificar datos</button>
+            {repairPreview&&<section className="form-stack">
+              <p><strong>{repairPreview.roundName}</strong> · {repairPreview.finalizedCount}/12 partidos finalizados · {repairPreview.encounterCount} cruces de grupos correspondientes.</p>
+              <p>{repairPreview.alreadyComplete?'Esta Fecha ya está correctamente asignada.':`Vínculo: ${repairPreview.wouldCreateLink?'pendiente':'existente'}. Mini-fechas: ${repairPreview.segmentCount}/3. Cruces asignados: ${repairPreview.assignedEncounters}/${repairPreview.encounterCount}.`}</p>
+              {!repairPreview.alreadyComplete&&<button type="button" className="button button--primary" disabled={locked} onClick={()=>void run(async()=>{
+                await cupApi(`${cupAdmin}/stages/${stage.id}/total/recover-played-round`,'POST',{roundId:repairPreview.roundId,sequence:repairPreview.sequence,matchIds:repairPreview.matchIds,confirm:true});
+                setRepairPreview(null);
+                await load();
+                setMessage('Vinculación recuperada. Revisá las tablas de Copa Total.');
+              })}>Confirmar recuperación de esta Fecha</button>}
+            </section>}
+          </details>
+
         </>
       )}
       {tab === 'Grupos' && (
