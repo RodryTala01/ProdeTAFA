@@ -10,14 +10,30 @@ export async function schedulingRoundError(db:D1Database,id:number):Promise<stri
  if(r.status!=='draft'||r.published_at||r.started||r.submitted)return 'Las vinculaciones sólo se pueden editar antes de publicar o iniciar la Fecha y sin envíos ni resultados.';
  return null;
 }
+/**
+ * Published/started rounds remain immutable for match selection and predictions,
+ * but an administrator may repair their competition associations with a reason.
+ * Results, confirmed brackets and downstream sporting state are guarded per link.
+ */
+export async function schedulingCorrectionError(db:D1Database,id:number,reason?:unknown):Promise<string|null>{
+ const blocked=await schedulingRoundError(db,id);
+ if(!blocked)return null;
+ const round=await db.prepare('SELECT status FROM rounds WHERE id=?').bind(id).first<{status:string}>();
+ if(!round)return 'Fecha no encontrada.';
+ if(!['draft','open','finished'].includes(round.status))return blocked;
+ if(typeof reason!=='string'||reason.trim().length<8||reason.trim().length>300)
+   return 'Para corregir vinculaciones de una Fecha publicada, indicá un motivo de 8 a 300 caracteres.';
+ return null;
+}
+
 async function linkInfo(db:D1Database,id:number){
  return db.prepare(`SELECT l.*,c.code,c.family,c.status AS competition_status,c.season_id,s.status AS season_status,st.stage_type,st.status AS stage_status
  FROM competition_round_links l JOIN competitions c ON c.id=l.competition_id JOIN tafa_seasons s ON s.id=c.season_id JOIN competition_stages st ON st.id=l.stage_id WHERE l.id=?`).bind(id).first<{id:number;round_id:number;stage_id:number;competition_id:number;season_id:number;code:string;family:string;competition_status:string;season_status:string;stage_type:string;stage_status:string;purpose:string}>();
 }
-async function protectedLink(db:D1Database,link:NonNullable<Awaited<ReturnType<typeof linkInfo>>>){
+async function protectedLink(db:D1Database,link:NonNullable<Awaited<ReturnType<typeof linkInfo>>>,reason?:unknown){
  if(link.purpose!=='NORMAL')return 'Los desempates conservan su vinculación desde la herramienta TAFA.';
  if([link.competition_status,link.season_status,link.stage_status].some(s=>['finished','archived'].includes(s)))return 'La competición o temporada ya está cerrada.';
- const error=await schedulingRoundError(db,link.round_id);if(error)return error;
+ const error=await schedulingCorrectionError(db,link.round_id,reason);if(error)return error;
  const results=await db.prepare('SELECT id FROM competition_results WHERE competition_id=? LIMIT 1').bind(link.competition_id).first();
  if(results)return 'La competición ya tiene un snapshot de resultados confirmados.';
  const snapshot=await db.prepare(`SELECT 1 AS found FROM competition_survival_results WHERE round_link_id=? LIMIT 1`).bind(link.id).first();
@@ -30,9 +46,9 @@ async function protectedLink(db:D1Database,link:NonNullable<Awaited<ReturnType<t
 function audit(db:D1Database,user:Actor,action:string,id:number,before:unknown,after:unknown){
  return db.prepare(`INSERT INTO audit_log(actor_user_id,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,'competition_round_link',?,?,?)`).bind(user.id,action,String(id),JSON.stringify(before),JSON.stringify(after));
 }
-export async function removeScheduledLink(env:Env,user:Actor,id:number,competitionId?:number){
+export async function removeScheduledLink(env:Env,user:Actor,id:number,competitionId?:number,correctionReason?:string){
  const link=await linkInfo(env.DB,id);if(!link||(competitionId&&link.competition_id!==competitionId))return json({error:'Vínculo no encontrado'},404);
- const blocked=await protectedLink(env.DB,link);if(blocked)return json({error:blocked},409);
+ const blocked=await protectedLink(env.DB,link,correctionReason);if(blocked)return json({error:blocked},409);
  const segments=await env.DB.prepare('SELECT id FROM competition_round_segments WHERE round_link_id=? LIMIT 1').bind(id).first();
  const settings=await env.DB.prepare('SELECT round_link_id FROM competition_survival_round_settings WHERE round_link_id=? LIMIT 1').bind(id).first();
  if(segments||settings)return json({error:'Esta vinculación tiene segmentos o configuración deportiva. Mové la vinculación a otra Fecha para conservarlos.'},409);
@@ -41,7 +57,7 @@ export async function removeScheduledLink(env:Env,user:Actor,id:number,competiti
   env.DB.prepare('UPDATE competition_champions_nodes SET round_link_id=NULL WHERE round_link_id=?').bind(id),
   env.DB.prepare('UPDATE competition_entry_bonuses SET round_link_id=NULL WHERE round_link_id=?').bind(id),
   env.DB.prepare('DELETE FROM competition_round_links WHERE id=?').bind(id),
-  audit(env.DB,user,'competition.round_unlinked',id,link,null),
+  audit(env.DB,user,'competition.round_unlinked',id,{...link,correctionReason:correctionReason?.trim()??null},null),
  ]);
  return json({ok:true,seasonId:link.season_id});
 }
@@ -70,21 +86,21 @@ export async function handleScheduling(request:Request,env:Env,user:Actor):Promi
     if(item.stageType==='KNOCKOUT'&&Number(item.encounterCount)===0)
       warnings.push(item.competitionName+': la fase está vinculada, pero no tiene cruces asignados.');
   }
-  return json({stages:stages.results,links:links.results,encounters:encounters.results,lockedReason:await schedulingRoundError(env.DB,id),
+  return json({stages:stages.results,links:links.results,encounters:encounters.results,lockedReason:null,correctionRequired:Boolean(await schedulingRoundError(env.DB,id)),
     audit:{round:summary,predictions,warnings}});
 
  }
  const linkMatch=path.match(/^\/api\/admin\/competition-engine\/scheduling\/links\/(\d+)$/);
  if(!linkMatch)return null;
  const id=Number(linkMatch[1]);
- if(request.method==='DELETE')return removeScheduledLink(env,user,id);
- if(!['PUT','PATCH'].includes(request.method))return json({error:'Método no permitido'},405);
+ if(!['DELETE','PUT','PATCH'].includes(request.method))return json({error:'Método no permitido'},405);
+ const body=await request.json().catch(()=>null) as {encounterIds?:number[];roundId?:number;correctionReason?:string}|null;
+ if(request.method==='DELETE')return removeScheduledLink(env,user,id,undefined,body?.correctionReason);
  const link=await linkInfo(env.DB,id);if(!link)return json({error:'Vínculo no encontrado'},404);
- const blocked=await protectedLink(env.DB,link);if(blocked)return json({error:blocked},409);
- const body=await request.json().catch(()=>null) as {encounterIds?:number[];roundId?:number}|null;
+ const blocked=await protectedLink(env.DB,link,body?.correctionReason);if(blocked)return json({error:blocked},409);
  if(request.method==='PATCH'){
   const roundId=Number(body?.roundId);if(!Number.isInteger(roundId)||roundId<=0)return json({error:'Fecha inválida'},400);
-  const problem=await schedulingRoundError(env.DB,roundId);if(problem)return json({error:problem},409);
+  const problem=await schedulingCorrectionError(env.DB,roundId,body?.correctionReason);if(problem)return json({error:problem},409);
   const mapped=await env.DB.prepare('SELECT sm.match_id FROM competition_round_segment_matches sm JOIN competition_round_segments seg ON seg.id=sm.segment_id WHERE seg.round_link_id=? LIMIT 1').bind(id).first();
   if(mapped)return json({error:'Esta fase tiene partidos asignados a sus segmentos. Quitá esa asignación desde Competiciones antes de moverla.'},409);
   const duplicate=await env.DB.prepare('SELECT id FROM competition_round_links WHERE competition_id=? AND stage_id=? AND round_id=? AND purpose=(SELECT purpose FROM competition_round_links WHERE id=?) AND id<>?').bind(link.competition_id,link.stage_id,roundId,id,id).first();
@@ -94,7 +110,7 @@ export async function handleScheduling(request:Request,env:Env,user:Actor):Promi
    const r=await env.DB.prepare('SELECT category FROM rounds WHERE id=?').bind(roundId).first<{category:string}>();
    if(league||!['AMISTOSO','LIGA'].includes(r?.category??''))return json({error:'Promoción requiere una Fecha de Liga distinta de las cinco regulares.'},409);
   }
-  await env.DB.batch([env.DB.prepare('UPDATE competition_round_links SET round_id=? WHERE id=?').bind(roundId,id),env.DB.prepare("UPDATE rounds SET category=? WHERE id=? AND category='AMISTOSO'").bind(['LEAGUE','PROMOTION'].includes(link.family)?'LIGA':'COPA',roundId),audit(env.DB,user,'competition.round_rescheduled',id,link,{roundId})]);
+  await env.DB.batch([env.DB.prepare('UPDATE competition_round_links SET round_id=? WHERE id=?').bind(roundId,id),env.DB.prepare("UPDATE rounds SET category=? WHERE id=? AND category='AMISTOSO'").bind(['LEAGUE','PROMOTION'].includes(link.family)?'LIGA':'COPA',roundId),audit(env.DB,user,'competition.round_rescheduled',id,link,{roundId,correctionReason:body?.correctionReason?.trim()??null})]);
   return json({ok:true});
  }
  if(link.stage_type!=='KNOCKOUT')return json({error:'Esta fase se vincula completa; no tiene cruces eliminatorios seleccionables.'},409);
@@ -117,6 +133,6 @@ export async function handleScheduling(request:Request,env:Env,user:Actor):Promi
   // Preserve the existing +2 semifinal bonuses when the match is scheduled later.
   statements.push(env.DB.prepare(`UPDATE competition_entry_bonuses SET round_link_id=? WHERE stage_id=? AND (round_link_id=? OR round_link_id IS NULL) AND entry_id IN (SELECT entry_a_id FROM competition_encounters WHERE id=? UNION SELECT entry_b_id FROM competition_encounters WHERE id=?)`).bind(target,link.stage_id,id,e.id,e.id));
  }
- statements.push(audit(env.DB,user,'competition.encounters_scheduled',id,all.filter(e=>e.round_link_id===id).map(e=>e.id),body.encounterIds));
+ statements.push(audit(env.DB,user,'competition.encounters_scheduled',id,all.filter(e=>e.round_link_id===id).map(e=>e.id),{encounterIds:body.encounterIds,correctionReason:body.correctionReason?.trim()??null}));
  await env.DB.batch(statements);return json({ok:true});
 }
