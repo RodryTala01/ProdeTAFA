@@ -203,10 +203,10 @@ async function recoveryPlan(env:Env,stageId:number,roundId:number,sequence:numbe
   if(segments.length===3){
     const mapping=(await env.DB.prepare("SELECT seg.id AS segmentId,seg.code,sm.match_id AS matchId FROM competition_round_segments seg LEFT JOIN competition_round_segment_matches sm ON sm.segment_id=seg.id WHERE seg.round_link_id=? ORDER BY seg.sequence,sm.sequence").bind(target!.id).all<{segmentId:number;code:string;matchId:number|null}>()).results??[];
     savedMatchCount=mapping.filter(m=>m.matchId!==null).length;
-    if(savedMatchCount!==12||new Set(mapping.map(m=>m.matchId)).size!==12||mapping.some(m=>m.matchId!==null&&!matches.some(match=>match.id===m.matchId))||segments.some((s,i)=>s.code!=='MINI_'+(firstMini+i)||Number(s.sequence)!==i+1))throw new Error('La asignación de partidos existente no coincide con la Fecha. Se conservó sin cambios.');
+    if(savedMatchCount!==12||new Set(mapping.map(m=>m.matchId)).size!==12||mapping.some(m=>m.matchId!==null&&!matches.some(match=>match.id===m.matchId))||segments.some((s,i)=>s.code!=='MINI_'+(firstMini+i)||Number(s.sequence)!==i+1||mapping.filter(m=>m.segmentId===s.id&&m.matchId!==null).length!==4))throw new Error('La asignación de partidos existente no coincide con la Fecha. Se conservó sin cambios.');
   }
   const mapped=relevant.filter(e=>e.segment_id!==null);
-  if(mapped.some(e=>!segments.some(s=>s.id===e.segment_id)))throw new Error('Un enfrentamiento tiene un segmento ajeno a esta Fecha.');
+  if(mapped.some(e=>{const mini=Number(e.slot_key.match(/-M([1-6])-\d+$/)?.[1]);return !segments.some(s=>s.id===e.segment_id&&s.code==='MINI_'+mini);}))throw new Error('Un enfrentamiento tiene una mini-fecha incorrecta.');
   const complete=Boolean(target&&segments.length===3&&mapped.length===relevant.length&&relevant.every(e=>e.round_link_id===target.id));
   return {stageId,roundId,sequence,roundName:round.name,roundStatus:round.status,matchIds:matches.map(m=>Number(m.id)),finalizedCount:finalized,
     existingLinkId:target?.id??null,segmentCount:segments.length,savedMatchCount,encounterCount:relevant.length,assignedEncounters:mapped.length,
