@@ -55,6 +55,9 @@ function env() {
       async all() { return { results: db.prepare(sql).all(...values) }; },
       async run() { const r = db.prepare(sql).run(...values); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     };
+  }, async batch(statements: any[]) {
+    db.exec('BEGIN'); try { const result=[];for(const stmt of statements)result.push(await stmt.run());db.exec('COMMIT');return result; }
+    catch(e){db.exec('ROLLBACK');throw e;}
   } } as unknown as D1Database };
 }
 beforeEach(() => {
@@ -105,4 +108,64 @@ describe('contrato real de edición usado por Admin', () => {
   it('impide a participantes editar competiciones', async () => {
     expect((await call('competitions/123', 'PUT', { displayName: 'Otro' }, 'participant'))!.status).toBe(403);
   });
+});
+
+
+async function engine(path:string,method='GET',body?:object,role='admin'){
+ return handleCompetitionEngine(new Request('http://local/api/admin/competition-engine/'+path,{
+   method,headers:{cookie:'prode_session='+role,'content-type':'application/json'},
+   body:body?JSON.stringify(body):undefined,
+ }),env());
+}
+describe('Admin Fechas: correcciones auditadas después de publicar',()=>{
+ const reason='Se vinculó la competición equivocada en esta Fecha.';
+ beforeEach(()=>{
+  db.exec(`INSERT INTO competition_stages(id,competition_id,code,name,stage_type,sequence)
+    VALUES(8,123,'QF','Cuartos','KNOCKOUT',1);
+    INSERT INTO rounds(id,name,status,category,published_at) VALUES
+    (99,'Fecha 1 Copas','open','COPA',datetime('now')),
+    (100,'Fecha 2 Copas','finished','COPA',datetime('now')),
+    (101,'Fecha futura','draft','COPA',NULL);
+    INSERT INTO competition_entries(id,competition_id,entry_type,display_name)
+    VALUES(10,123,'INDIVIDUAL','A'),(20,123,'INDIVIDUAL','B');
+    INSERT INTO competition_encounters(id,stage_id,slot_key,entry_a_id,entry_b_id)
+    VALUES(15,8,'QF-1',10,20);`);
+ });
+ it('permite vincular y elegir un cruce en una Fecha publicada con motivo y sin tocar partidos',async()=>{
+  const noReason=await engine('competitions/123/rounds','POST',{stageId:8,roundId:99});
+  expect(noReason?.status).toBe(409);
+  const invalid=await engine('competitions/123/rounds','POST',{stageId:8,roundId:99,correctionReason:'error'});
+  expect(invalid?.status).toBe(409);
+  const created=await engine('competitions/123/rounds','POST',{stageId:8,roundId:99,correctionReason:reason});
+  expect(created?.status).toBe(200);
+  const link=db.prepare('SELECT id FROM competition_round_links WHERE round_id=99').get() as {id:number};
+  const listing=await engine('scheduling/rounds/99');
+  expect(await listing?.json()).toMatchObject({correctionRequired:true,lockedReason:null});
+  const chosen=await engine('scheduling/links/'+link.id,'PUT',{encounterIds:[15],correctionReason:reason});
+  expect(chosen?.status).toBe(200);
+  expect(db.prepare('SELECT round_link_id FROM competition_encounters WHERE id=15').get()?.round_link_id).toBe(link.id);
+  expect(db.prepare('SELECT COUNT(*) n FROM matches WHERE round_id=99').get()?.n).toBe(0);
+  const audits=db.prepare("SELECT after_json FROM audit_log WHERE action IN ('competition.round_linked','competition.encounters_scheduled') ORDER BY id").all() as {after_json:string}[];
+  expect(audits).toHaveLength(2);
+  expect(audits.every(a=>a.after_json.includes(reason))).toBe(true);
+ });
+ it('permite corregir destino aunque esté cerrada; exige motivo y conserva el sorteo',async()=>{
+  expect((await engine('competitions/123/rounds','POST',{stageId:8,roundId:99,correctionReason:reason}))?.status).toBe(200);
+  const link=db.prepare('SELECT id FROM competition_round_links WHERE round_id=99').get() as {id:number};
+  expect((await engine('scheduling/links/'+link.id,'PATCH',{roundId:100}))?.status).toBe(409);
+  expect((await engine('scheduling/links/'+link.id,'PATCH',{roundId:100,correctionReason:reason}))?.status).toBe(200);
+  expect(db.prepare('SELECT round_id FROM competition_round_links WHERE id=?').get(link.id)?.round_id).toBe(100);
+  expect((await engine('scheduling/links/'+link.id,'DELETE',{correctionReason:reason}))?.status).toBe(200);
+  expect(db.prepare('SELECT COUNT(*) n FROM competition_round_links').get()?.n).toBe(0);
+  expect(db.prepare('SELECT COUNT(*) n FROM competition_encounters WHERE id=15').get()?.n).toBe(1);
+ });
+ it('no permite borrar vínculos con marcadores deportivos confirmados',async()=>{
+  expect((await engine('competitions/123/rounds','POST',{stageId:8,roundId:99,correctionReason:reason}))?.status).toBe(200);
+  const link=db.prepare('SELECT id FROM competition_round_links WHERE round_id=99').get() as {id:number};
+  db.prepare("UPDATE competition_encounters SET round_link_id=?,score_a=8,score_b=5,status='finished',admin_confirmed_at=datetime('now') WHERE id=15").run(link.id);
+  expect((await engine('scheduling/links/'+link.id,'DELETE',{correctionReason:reason}))?.status).toBe(409);
+  expect((await engine('scheduling/links/'+link.id,'PATCH',{roundId:100,correctionReason:reason}))?.status).toBe(409);
+  expect(db.prepare('SELECT round_id FROM competition_round_links WHERE id=?').get(link.id)?.round_id).toBe(99);
+  expect((await engine('scheduling/links/'+link.id,'DELETE',{correctionReason:reason},'participant'))?.status).toBe(403);
+ });
 });
