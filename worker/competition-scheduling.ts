@@ -61,10 +61,11 @@ export async function handleScheduling(request:Request,env:Env,user:Actor):Promi
   if(!summary)warnings.push('Fecha no encontrada');
   else if(Number(summary.matchCount)!==12)warnings.push('La Fecha no contiene exactamente 12 partidos.');
   else if(Number(summary.finalizedCount)!==12)warnings.push('Todavía hay partidos con resultados pendientes.');
+  if(summary&&Number(summary.finalizedCount)===12&&Number(predictions?.officialCount??0)!==Number(predictions?.scoredCount??0))warnings.push('Hay pronósticos oficiales sin puntaje calculado: revisá los resultados y la actualización de puntajes.');
   for(const link of links.results??[]){
     const item=link as {competitionCode:string;stageType:string;purpose:string;segmentCount:number;mappedMatchCount:number;encounterCount:number;competitionName:string};
     if(item.purpose!=='NORMAL')continue;
-    if(item.competitionCode==='COPA_TOTAL'&&item.stageType==='ROUND_ROBIN_GROUPS'&&(Number(item.segmentCount)!==3||Number(item.mappedMatchCount)!==12))
+    if(item.competitionCode==='COPA_TOTAL'&&item.stageType==='ROUND_ROBIN_GROUPS'&&(Number(item.segmentCount)!==3||Number(item.mappedMatchCount)!==12||Number(item.encounterCount)===0))
       warnings.push('Copa Total: faltan mini-fechas o partidos asignados a esta Fecha.');
     if(item.stageType==='KNOCKOUT'&&Number(item.encounterCount)===0)
       warnings.push(item.competitionName+': la fase está vinculada, pero no tiene cruces asignados.');
