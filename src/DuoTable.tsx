@@ -173,7 +173,14 @@ export default function DuoTable({
               </thead>
               <tbody>
                 {table.rows.map((r) => (
-                  <tr key={r.entryId}>
+                  <tr
+                    key={r.entryId}
+                    className={r.decision === 'ELIMINATED'
+                      ? 'duos-row--eliminated'
+                      : !table.confirmed && !r.provisional && table.wouldEliminate?.includes(r.entryId)
+                        ? 'duos-row--at-risk'
+                        : undefined}
+                  >
                     <td data-label="Posición">{r.position}</td>
                     <td data-label="Dúo">{r.displayName.split(' · ')[0]}</td>
                     <td data-label="Integrante 1">{r.members?.[0]?.fullName ?? '—'}</td>
