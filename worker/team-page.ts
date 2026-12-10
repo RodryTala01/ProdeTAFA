@@ -191,7 +191,7 @@ async function teamRead(db:D1Database,id:string){
  // They do NOT get admin_confirmed_at/score_a/score_b like knockout encounters.
  // Read only persisted links, original fixtures, official predictions and scores.
  const totalGroupFixtures=await db.prepare(`SELECT DISTINCT e.id,s.season_number AS seasonNumber,c.code AS competitionCode,
- c.display_name AS competitionName,st.name AS stageName,r.name || ' · Mini fecha ' || ((l.sequence-1)*3+seg.sequence) AS roundName,
+ c.display_name AS competitionName,st.name || ' · Mini fecha ' || ((l.sequence-1)*3+seg.sequence) AS stageName,r.name || ' · Mini fecha ' || ((l.sequence-1)*3+seg.sequence) AS roundName,
  enemy.user_id AS opponentId,COALESCE(tp.team_name,'Equipo de '||u.full_name) AS opponentName,
  u.full_name AS opponentParticipantName,tp.shield_url AS opponentShieldUrl,
  e.segment_id AS segmentId,mine.entry_id AS ownEntryId,enemy.entry_id AS rivalEntryId,mine.user_id AS ownUserId
