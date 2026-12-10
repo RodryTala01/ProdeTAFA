@@ -1,4 +1,4 @@
-import {handleScheduling,removeScheduledLink,schedulingRoundError} from './competition-scheduling';
+import {handleScheduling,removeScheduledLink,schedulingRoundError,schedulingCorrectionError} from './competition-scheduling';
 import {cupAbStageFormat} from './cup-ab-format';
 import {promotionLeagueStatus} from './promotion-league-phase';
 import { competitionOverview } from './competition-overview';
@@ -482,6 +482,7 @@ async function linkRound(request: Request, env: Env, user: SessionUser, competit
     sequence?: number;
     purpose?: 'NORMAL' | 'TIEBREAK';
     label?: string;
+    correctionReason?: string;
   } | null;
   const stageId = Number(body?.stageId);
   const roundId = Number(body?.roundId);
@@ -518,7 +519,9 @@ async function linkRound(request: Request, env: Env, user: SessionUser, competit
     const round = await env.DB.prepare('SELECT id, category FROM rounds WHERE id = ? LIMIT 1')
     .bind(roundId).first<{ id: number; category: string }>();
   if (!round) return error('Fecha no encontrada', 404);
-  const schedulingBlocked=await schedulingRoundError(env.DB,roundId);if(schedulingBlocked)return error(schedulingBlocked,409);
+  const schedulingBlocked=await schedulingCorrectionError(env.DB,roundId,body?.correctionReason);if(schedulingBlocked)return error(schedulingBlocked,409);
+  if(purpose==='TIEBREAK'&&await schedulingRoundError(env.DB,roundId))
+    return error('Los desempates de Fechas publicadas se administran desde su herramienta deportiva.',409);
   if(competition.family==='PROMOTION'&&round.category!=='AMISTOSO'&&round.category!=='LIGA')
     return error('La Fecha 6 de Promoción debe ser una Fecha de Liga, no una copa.',409);
 
@@ -549,6 +552,7 @@ async function linkRound(request: Request, env: Env, user: SessionUser, competit
     roundId,
     sequence,
     purpose,
+    correctionReason: body?.correctionReason?.trim() ?? null,
   });
 
   return json({ ok: true, season: await seasonPayload(env, Number(competition.season_id)) });
