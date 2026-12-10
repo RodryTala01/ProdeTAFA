@@ -54,7 +54,17 @@
 .sport-table tbody th { text-transform:none; letter-spacing:normal; font-size:.875rem; }
 
 .sport-table tr[data-phase-decision=qualified] { background:color-mix(in srgb,var(--success,var(--accent)) 10%,transparent); }
-.sport-table tr[data-phase-decision=eliminated] { background:color-mix(in srgb,var(--danger) 10%,transparent); }
+/* Elimination takes precedence over alternating rows and the current user's green highlight. */
+.sport-table tr[data-phase-decision=eliminated],
+.cx-detail .sport-table tbody tr[data-phase-decision=eliminated] {
+  background: color-mix(in srgb, var(--danger) 20%, var(--surface-raised)) !important;
+  box-shadow: inset 4px 0 var(--danger);
+}
+.sport-table tr[data-phase-decision=proposed],
+.cx-detail .sport-table tbody tr[data-phase-decision=proposed] {
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface-raised)) !important;
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--danger) 65%, transparent);
+}
 
 /* A complete League row on phones, no clipped columns or inner table scrolling. */
 @media(max-width:800px){
