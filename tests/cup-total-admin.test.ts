@@ -220,6 +220,29 @@ beforeEach(() => {
     );
 });
 afterEach(() => db.close());
+describe('Recuperación de una Fecha de Copas ya jugada',()=>{
+  it('asigna mini-fechas históricas sin alterar partidos ni repetir el sorteo',async()=>{
+    await setup();
+    expect((await call(`${base}/stages/1/total/fixture`,'POST',{})).status).toBe(200);
+    db.exec("INSERT INTO rounds(id,name,category,status) VALUES(1,'Fecha 1 Copas','COPA','finished')");
+    for(let j=1;j<=12;j++)db.prepare("INSERT INTO matches(id,round_id,provider,provider_fixture_id,home_team_name,away_team_name,kickoff_at,result_finalized_at) VALUES (?,1,'test',?,'Local','Visitante',?,datetime('now'))").run(100+j,String(100+j),'2026-12-01T'+String(j).padStart(2,'0')+':00:00Z');
+    const preview=await call(`${base}/stages/1/total/recover-played-round?roundId=1&sequence=1`);
+    expect(preview.status).toBe(200);
+    const plan=await preview.json() as any;
+    expect(plan.matchIds).toHaveLength(12);
+    expect(plan.wouldCreateLink).toBe(true);
+    const done=await call(`${base}/stages/1/total/recover-played-round`,'POST',{roundId:1,sequence:1,matchIds:plan.matchIds,confirm:true});
+    expect(done.status).toBe(200);
+    expect(db.prepare("SELECT COUNT(*) n FROM competition_round_links WHERE stage_id=1").get()?.n).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) n FROM competition_round_segments").get()?.n).toBe(3);
+    expect(db.prepare("SELECT COUNT(*) n FROM competition_round_segment_matches").get()?.n).toBe(12);
+    expect(db.prepare("SELECT COUNT(*) n FROM competition_encounters WHERE stage_id=1 AND slot_key LIKE '%-M1-%' AND segment_id IS NOT NULL").get()?.n).toBeGreaterThan(0);
+    expect(db.prepare("SELECT COUNT(*) n FROM matches WHERE round_id=1 AND result_finalized_at IS NOT NULL").get()?.n).toBe(12);
+    expect((await call(`${base}/stages/1/total/recover-played-round`,'POST',{roundId:1,sequence:1,matchIds:plan.matchIds,confirm:true})).status).toBe(200);
+    expect(db.prepare("SELECT COUNT(*) n FROM competition_round_segments").get()?.n).toBe(3);
+  });
+});
+
 describe('Copa Total Admin: DB y endpoints reales', () => {
   it('incluye vigentes A+B y excluye inactivos/no integrantes', async () => {
     db.exec("UPDATE users SET is_active=0 WHERE id='P32'");

@@ -76,9 +76,7 @@ async function readSegments(env: Env, stageId: number) {
     matches: Array<{ matchId: number; sequence: number; home: string; away: string; kickoffAt: string }>;
   }>();
 
-  const roundOrder=new Map<number,number>();
   for (const row of rows.results ?? []) {
-    if(!roundOrder.has(row.round_link_id))roundOrder.set(row.round_link_id,roundOrder.size);
     if (row.segment_id == null || row.code == null || row.name == null || row.segment_sequence == null) continue;
     const segmentId = Number(row.segment_id);
     let segment = bySegment.get(segmentId);
@@ -88,7 +86,7 @@ async function readSegments(env: Env, stageId: number) {
         code: row.code,
         name: row.name,
         sequence: Number(row.segment_sequence),
-        globalMiniDay: roundOrder.get(row.round_link_id)! * 3 + Number(row.segment_sequence),
+        globalMiniDay: (Number(row.round_sequence)-1)*3+Number(row.segment_sequence),
         roundLinkId: Number(row.round_link_id),
         roundId: Number(row.round_id),
         roundName: row.round_name,
@@ -172,8 +170,85 @@ async function configureSegments(env: Env, user: SessionUser, stageId: number) {
   return json({ ok: true, stageId, segments: payload });
 }
 
+
+type RecoveryEncounter = { id:number; slot_key:string; round_link_id:number|null; segment_id:number|null };
+
+async function recoveryPlan(env:Env,stageId:number,roundId:number,sequence:number) {
+  if(!Number.isInteger(roundId)||roundId<=0||![1,2].includes(sequence))throw new Error('Seleccioná una Fecha válida y su orden (1 o 2).');
+  const stage=await stageInfo(env,stageId);
+  if(!stage||stage.competition_code!=='COPA_TOTAL'||stage.stage_type!=='ROUND_ROBIN_GROUPS')throw new Error('Etapa de grupos de Copa Total no encontrada.');
+  if([stage.status,stage.competition_status,stage.season_status].some(s=>['finished','archived'].includes(s)))throw new Error('La competición o temporada ya está cerrada.');
+  const round=await env.DB.prepare("SELECT id,name,category,status FROM rounds WHERE id=?").bind(roundId).first<{id:number;name:string;category:string;status:string}>();
+  if(!round||round.category!=='COPA')throw new Error('Seleccioná una Fecha de Copas existente.');
+  const matches=(await env.DB.prepare("SELECT id,result_finalized_at,is_void FROM matches WHERE round_id=? ORDER BY kickoff_at,id").bind(roundId).all<{id:number;result_finalized_at:string|null;is_void:number}>()).results??[];
+  if(matches.length!==12)throw new Error('La Fecha debe tener exactamente 12 partidos reales.');
+  const finalized=matches.filter(m=>m.result_finalized_at!==null||Number(m.is_void)===1).length;
+  if(finalized!==12)throw new Error('No se puede recuperar una Fecha con resultados pendientes ('+finalized+'/12 finalizados).');
+  const links=(await env.DB.prepare("SELECT id,round_id,sequence FROM competition_round_links WHERE stage_id=? AND purpose='NORMAL' ORDER BY sequence").bind(stageId).all<{id:number;round_id:number;sequence:number}>()).results??[];
+  if(links.length>2)throw new Error('Hay más de dos Fechas vinculadas a los grupos de Copa Total.');
+  const target=links.find(l=>Number(l.sequence)===sequence);
+  if(target&&Number(target.round_id)!==roundId)throw new Error('Ese orden ya pertenece a otra Fecha. No se reemplazó nada.');
+  if(links.some(l=>Number(l.round_id)===roundId&&Number(l.sequence)!==sequence))throw new Error('La Fecha ya está vinculada con otro orden.');
+  const snapshot=await env.DB.prepare("SELECT id FROM competition_results WHERE competition_id=? LIMIT 1").bind(stage.competition_id).first();
+  if(snapshot)throw new Error('Copa Total ya tiene resultados finales confirmados; se requiere revisión manual.');
+  const fixtures=(await env.DB.prepare("SELECT id,slot_key,round_link_id,segment_id FROM competition_encounters WHERE stage_id=?").bind(stageId).all<RecoveryEncounter>()).results??[];
+  if(!fixtures.length)throw new Error('El fixture de grupos no existe. No es seguro reconstruir enfrentamientos después de jugar.');
+  const firstMini=sequence===1?1:4;
+  const relevant=fixtures.filter(e=>{const m=e.slot_key.match(/-M([1-6])-\d+$/);return m&&Number(m[1])>=firstMini&&Number(m[1])<firstMini+3;});
+  if(!relevant.length)throw new Error('No hay enfrentamientos de las tres mini-fechas que se intentan recuperar.');
+  if(relevant.some(e=>e.round_link_id!==null&&Number(e.round_link_id)!==Number(target?.id)))throw new Error('Hay enfrentamientos ya asignados a otra Fecha.');
+  const segments=target?(await env.DB.prepare("SELECT id,code,sequence FROM competition_round_segments WHERE round_link_id=? ORDER BY sequence").bind(target.id).all<{id:number;code:string;sequence:number}>()).results??[]:[];
+  if(segments.length!==0&&segments.length!==3)throw new Error('La Fecha tiene segmentos parciales; no se modificaron.');
+  let savedMatchCount=0;
+  if(segments.length===3){
+    const mapping=(await env.DB.prepare("SELECT seg.id AS segmentId,seg.code,sm.match_id AS matchId FROM competition_round_segments seg LEFT JOIN competition_round_segment_matches sm ON sm.segment_id=seg.id WHERE seg.round_link_id=? ORDER BY seg.sequence,sm.sequence").bind(target!.id).all<{segmentId:number;code:string;matchId:number|null}>()).results??[];
+    savedMatchCount=mapping.filter(m=>m.matchId!==null).length;
+    if(savedMatchCount!==12||new Set(mapping.map(m=>m.matchId)).size!==12||mapping.some(m=>m.matchId!==null&&!matches.some(match=>match.id===m.matchId))||segments.some((s,i)=>s.code!=='MINI_'+(firstMini+i)||Number(s.sequence)!==i+1||mapping.filter(m=>m.segmentId===s.id&&m.matchId!==null).length!==4))throw new Error('La asignación de partidos existente no coincide con la Fecha. Se conservó sin cambios.');
+  }
+  const mapped=relevant.filter(e=>e.segment_id!==null);
+  if(mapped.some(e=>{const mini=Number(e.slot_key.match(/-M([1-6])-\d+$/)?.[1]);return !segments.some(s=>s.id===e.segment_id&&s.code==='MINI_'+mini);}))throw new Error('Un enfrentamiento tiene una mini-fecha incorrecta.');
+  const complete=Boolean(target&&segments.length===3&&mapped.length===relevant.length&&relevant.every(e=>e.round_link_id===target.id));
+  return {stageId,roundId,sequence,roundName:round.name,roundStatus:round.status,matchIds:matches.map(m=>Number(m.id)),finalizedCount:finalized,
+    existingLinkId:target?.id??null,segmentCount:segments.length,savedMatchCount,encounterCount:relevant.length,assignedEncounters:mapped.length,
+    wouldCreateLink:!target,wouldCreateSegments:segments.length===0,alreadyComplete:complete,firstMini};
+}
+
+async function recoverPlayedTotal(request:Request,env:Env,user:SessionUser,stageId:number) {
+ const url=new URL(request.url);
+ const body=request.method==='POST'?await request.json().catch(()=>null) as {roundId?:number;sequence?:number;matchIds?:number[];confirm?:boolean}|null:null;
+ const roundId=Number(body?.roundId??url.searchParams.get('roundId'));
+ const sequence=Number(body?.sequence??url.searchParams.get('sequence'));
+ let plan:Awaited<ReturnType<typeof recoveryPlan>>;
+ try{plan=await recoveryPlan(env,stageId,roundId,sequence);}catch(e){return error((e as Error).message,409);}
+ if(request.method==='GET')return json({ok:true,preview:true,...plan});
+ if(!body?.confirm||!Array.isArray(body.matchIds)||JSON.stringify(body.matchIds)!==JSON.stringify(plan.matchIds))return error('Volvé a revisar la vista previa: los partidos pudieron cambiar.',409);
+ if(plan.alreadyComplete)return json({ok:true,alreadyComplete:true,stageId,roundId});
+ const statements:D1PreparedStatement[]=[];
+ if(plan.wouldCreateLink)statements.push(env.DB.prepare("INSERT INTO competition_round_links(competition_id,stage_id,round_id,sequence,purpose,label) SELECT competition_id,id,?,?,'NORMAL','Recuperación de Fecha jugada' FROM competition_stages WHERE id=?").bind(roundId,sequence,stageId));
+ const linkSql="(SELECT id FROM competition_round_links WHERE stage_id=? AND round_id=? AND sequence=? AND purpose='NORMAL' LIMIT 1)";
+ for(let local=1;local<=3;local++){
+   const mini=plan.firstMini+local-1,code='MINI_'+mini;
+   if(plan.wouldCreateSegments){
+     statements.push(env.DB.prepare("INSERT INTO competition_round_segments(round_link_id,code,name,sequence) VALUES ("+linkSql+",?,?,?)").bind(stageId,roundId,sequence,code,'Mini fecha '+mini,local));
+     plan.matchIds.slice((local-1)*4,local*4).forEach((id,i)=>statements.push(env.DB.prepare("INSERT INTO competition_round_segment_matches(segment_id,match_id,sequence) SELECT seg.id,?,? FROM competition_round_segments seg WHERE seg.round_link_id="+linkSql+" AND seg.code=?").bind(id,i+1,stageId,roundId,sequence,code)));
+   }
+   statements.push(env.DB.prepare("UPDATE competition_encounters SET round_link_id="+linkSql+", segment_id=(SELECT seg.id FROM competition_round_segments seg WHERE seg.round_link_id="+linkSql+" AND seg.code=?) WHERE stage_id=? AND slot_key LIKE ? AND segment_id IS NULL AND (round_link_id IS NULL OR round_link_id="+linkSql+")").bind(stageId,roundId,sequence,stageId,roundId,sequence,code,stageId,'%-M'+mini+'-%',stageId,roundId,sequence));
+ }
+ statements.push(env.DB.prepare("INSERT INTO audit_log(actor_user_id,action,entity_type,entity_id,after_json) VALUES (?,'competition.total_played_round_recovered','competition_stage',?,?)").bind(user.id,String(stageId),JSON.stringify({roundId,sequence,matchIds:plan.matchIds,previousLinkId:plan.existingLinkId,previousSegmentCount:plan.segmentCount,previousAssignedEncounters:plan.assignedEncounters})));
+ try{await env.DB.batch(statements);}catch(e){return error('No se pudo completar la recuperación; se conservaron los datos existentes.',409);}
+ return json({ok:true,stageId,roundId,sequence,segments:await readSegments(env,stageId)});
+}
+
 export async function handleCompetitionTotalSegments(request: Request, env: Env): Promise<Response | null> {
   const pathname = new URL(request.url).pathname;
+  const recoverMatch = pathname.match(/^\/api\/admin\/competition-engine\/stages\/(\d+)\/total\/recover-played-round$/);
+  if (recoverMatch) {
+    const user = await sessionUser(request, env);
+    if (!user) return error('No autorizado', 401);
+    if (user.role !== 'admin') return error('Acceso de administrador requerido', 403);
+    if (!['GET','POST'].includes(request.method)) return error('Método no permitido', 405);
+    return recoverPlayedTotal(request, env, user, Number(recoverMatch[1]));
+  }
   const adminMatch = pathname.match(/^\/api\/admin\/competition-engine\/stages\/(\d+)\/total\/segments$/);
   if (adminMatch) {
     const user = await sessionUser(request, env);
