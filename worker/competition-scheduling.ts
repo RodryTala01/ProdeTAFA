@@ -52,10 +52,26 @@ export async function handleScheduling(request:Request,env:Env,user:Actor):Promi
   const id=Number(roundMatch[1]);
   const [stages,links,encounters]=await Promise.all([
    env.DB.prepare(`SELECT st.id,(SELECT COUNT(*) FROM competition_round_segments seg JOIN competition_round_links sl ON sl.id=seg.round_link_id WHERE sl.stage_id=st.id) AS segmentCount,st.competition_id AS competitionId,st.name,st.stage_type AS type,c.display_name AS competitionName,c.code,s.season_number AS seasonNumber FROM competition_stages st JOIN competitions c ON c.id=st.competition_id JOIN tafa_seasons s ON s.id=c.season_id WHERE c.status NOT IN ('finished','archived') AND s.status NOT IN ('finished','archived') AND st.status NOT IN ('finished','archived') ORDER BY s.season_number DESC,c.sort_order,st.sequence`).all(),
-   env.DB.prepare(`SELECT l.id,(SELECT COUNT(*) FROM competition_round_segments seg WHERE seg.round_link_id=l.id) AS segmentCount,l.competition_id AS competitionId,l.stage_id AS stageId,l.purpose,l.sequence,st.name AS stageName,c.display_name AS competitionName FROM competition_round_links l JOIN competition_stages st ON st.id=l.stage_id JOIN competitions c ON c.id=l.competition_id WHERE l.round_id=? ORDER BY c.sort_order,st.sequence,l.sequence`).bind(id).all(),
+   env.DB.prepare(`SELECT l.id,(SELECT COUNT(*) FROM competition_round_segments seg WHERE seg.round_link_id=l.id) AS segmentCount,(SELECT COUNT(*) FROM competition_round_segment_matches sm JOIN competition_round_segments sg ON sg.id=sm.segment_id WHERE sg.round_link_id=l.id) AS mappedMatchCount,(SELECT COUNT(*) FROM competition_encounters e WHERE e.round_link_id=l.id) AS encounterCount,l.competition_id AS competitionId,l.stage_id AS stageId,l.purpose,l.sequence,st.name AS stageName,st.stage_type AS stageType,c.code AS competitionCode,c.display_name AS competitionName FROM competition_round_links l JOIN competition_stages st ON st.id=l.stage_id JOIN competitions c ON c.id=l.competition_id WHERE l.round_id=? ORDER BY c.sort_order,st.sequence,l.sequence`).bind(id).all(),
    env.DB.prepare(`SELECT e.id,e.stage_id AS stageId,e.slot_key AS slot,e.round_link_id AS roundLinkId,l.round_id AS roundId,a.display_name AS nameA,b.display_name AS nameB FROM competition_encounters e JOIN competition_stages st ON st.id=e.stage_id JOIN competitions c ON c.id=st.competition_id JOIN tafa_seasons s ON s.id=c.season_id LEFT JOIN competition_entries a ON a.id=e.entry_a_id LEFT JOIN competition_entries b ON b.id=e.entry_b_id LEFT JOIN competition_round_links l ON l.id=e.round_link_id WHERE s.status NOT IN ('finished','archived') ORDER BY st.sequence,e.id`).all(),
   ]);
-  return json({stages:stages.results,links:links.results,encounters:encounters.results,lockedReason:await schedulingRoundError(env.DB,id)});
+  const summary=await env.DB.prepare("SELECT r.id,r.name,r.category,r.status,COUNT(m.id) AS matchCount,SUM(CASE WHEN m.result_finalized_at IS NOT NULL OR m.is_void=1 THEN 1 ELSE 0 END) AS finalizedCount FROM rounds r LEFT JOIN matches m ON m.round_id=r.id WHERE r.id=? GROUP BY r.id").bind(id).first<{id:number;name:string;category:string;status:string;matchCount:number;finalizedCount:number|null}>();
+  const predictions=await env.DB.prepare("SELECT COUNT(op.id) AS officialCount,COUNT(ps.prediction_id) AS scoredCount FROM official_predictions op JOIN matches m ON m.id=op.match_id LEFT JOIN prediction_scores ps ON ps.prediction_id=op.id WHERE m.round_id=?").bind(id).first<{officialCount:number;scoredCount:number}>();
+  const warnings:string[]=[];
+  if(!summary)warnings.push('Fecha no encontrada');
+  else if(Number(summary.matchCount)!==12)warnings.push('La Fecha no contiene exactamente 12 partidos.');
+  else if(Number(summary.finalizedCount)!==12)warnings.push('Todavía hay partidos con resultados pendientes.');
+  for(const link of links.results??[]){
+    const item=link as {competitionCode:string;stageType:string;purpose:string;segmentCount:number;mappedMatchCount:number;encounterCount:number;competitionName:string};
+    if(item.purpose!=='NORMAL')continue;
+    if(item.competitionCode==='COPA_TOTAL'&&item.stageType==='ROUND_ROBIN_GROUPS'&&(Number(item.segmentCount)!==3||Number(item.mappedMatchCount)!==12))
+      warnings.push('Copa Total: faltan mini-fechas o partidos asignados a esta Fecha.');
+    if(item.stageType==='KNOCKOUT'&&Number(item.encounterCount)===0)
+      warnings.push(item.competitionName+': la fase está vinculada, pero no tiene cruces asignados.');
+  }
+  return json({stages:stages.results,links:links.results,encounters:encounters.results,lockedReason:await schedulingRoundError(env.DB,id),
+    audit:{round:summary,predictions,warnings}});
+
  }
  const linkMatch=path.match(/^\/api\/admin\/competition-engine\/scheduling\/links\/(\d+)$/);
  if(!linkMatch)return null;
