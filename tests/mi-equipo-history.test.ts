@@ -56,6 +56,41 @@ it('segment plenos count only the segment and unknown scoring stays null',async(
  db.exec('DELETE FROM prediction_scores');
  const data=await read();expect(data.encounters.find((m:any)=>m.id===4).plenos).toBeNull();expect(data.stats.predictions).toBe(2);
 });
+it('shows finished Copa Total mini-date duels with their official scores, without knockout confirmation',async()=>{
+ db.exec(`INSERT INTO rounds(id,name,category,status) VALUES (4,'Fecha 1 Copas','COPA','finished');
+ INSERT INTO competition_stages(id,competition_id,code,name,stage_type,sequence) VALUES (5,2,'GRUPOS','Grupos','ROUND_ROBIN_GROUPS',2);
+ INSERT INTO competition_round_links(id,competition_id,stage_id,round_id,sequence) VALUES (5,2,5,4,1);
+ INSERT INTO competition_round_segments(id,round_link_id,code,name,sequence) VALUES (50,5,'MINI_1','Mini fecha 1',1);
+ INSERT INTO competition_encounters(id,stage_id,round_link_id,segment_id,slot_key,entry_a_id,entry_b_id,status)
+ VALUES (90,5,5,50,'A-M1-1',11,21,'pending');`);
+ for(let j=1;j<=12;j++){
+   db.prepare("INSERT INTO matches(id,round_id,provider,provider_fixture_id,home_team_name,away_team_name,kickoff_at,result_finalized_at) VALUES (?,4,'test',?,'Local','Visita',?,datetime('now'))")
+     .run(100+j,'total-'+j,'2026-12-01T'+String(j).padStart(2,'0')+':00:00Z');
+   if(j<=4)db.prepare('INSERT INTO competition_round_segment_matches(segment_id,match_id,sequence) VALUES (50,?,?)').run(100+j,j);
+ }
+ const a=[3,1,0,0],b=[1,3,1,0];
+ for(const [user,scores] of [['A',a],['B',b]] as const)for(let j=1;j<=4;j++){
+   const prediction=db.prepare('INSERT INTO predictions(user_id,match_id,predicted_home_score,predicted_away_score) VALUES (?,?,1,0) RETURNING id').get(user,100+j) as {id:number};
+   db.prepare("INSERT INTO official_predictions(id,user_id,match_id,predicted_home_score,predicted_away_score,updated_at,source) VALUES (?,?,?,1,0,datetime('now'),'admin')").run(prediction.id,user,100+j);
+   const pts=scores[j-1];
+   db.prepare("INSERT INTO prediction_scores(prediction_id,result_type,base_points,total_points,is_provisional,calculated_at) VALUES (?,?,?,?,0,datetime('now'))").run(prediction.id,pts===3?'FULL':pts===1?'PARTIAL':'ERROR',pts,pts);
+ }
+ const played=await read('A');
+ const duel=played.encounters.find((m:any)=>m.id===90);
+ expect(duel).toMatchObject({competitionCode:'COPA_TOTAL',opponentId:'B',opponentName:'Equipo Rival',
+   ownPoints:4,rivalPoints:5,outcome:'loss',plenos:1});
+ expect(duel.roundName).toContain('Mini fecha 1');
+ expect(played.encounters.filter((m:any)=>m.id===90)).toHaveLength(1);
+ const reversed=(await read('B')).encounters.find((m:any)=>m.id===90);
+ expect(reversed).toMatchObject({opponentId:'A',ownPoints:5,rivalPoints:4,outcome:'win'});
+ db.exec("UPDATE matches SET result_finalized_at=NULL WHERE id=104");
+ expect((await read()).encounters.some((m:any)=>m.id===90)).toBe(false);
+ db.exec("UPDATE matches SET result_finalized_at=datetime('now') WHERE id=104; UPDATE rounds SET status='open' WHERE id=4");
+ expect((await read()).encounters.some((m:any)=>m.id===90)).toBe(false);
+ db.exec("UPDATE rounds SET status='finished' WHERE id=4; UPDATE competition_encounters SET status='finished',score_a=4,score_b=5,winner_entry_id=21,admin_confirmed_at=datetime('now') WHERE id=90");
+ expect((await read()).encounters.filter((m:any)=>m.id===90)).toHaveLength(1);
+});
+
 it('duos respect substitutions historically and do not award the championship to an ex member',async()=>{
  db.exec("INSERT INTO competition_results(competition_id,entry_id,stage_id,result_code,detail_json) VALUES(3,30,4,'CHAMPION','{\"iffhsUserIds\":[\"C\",\"D\"]}')");
  const old=await read('A'),replacement=await read('D'),partner=await read('C');
