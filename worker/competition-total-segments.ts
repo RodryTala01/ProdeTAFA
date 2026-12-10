@@ -76,9 +76,7 @@ async function readSegments(env: Env, stageId: number) {
     matches: Array<{ matchId: number; sequence: number; home: string; away: string; kickoffAt: string }>;
   }>();
 
-  const roundOrder=new Map<number,number>();
   for (const row of rows.results ?? []) {
-    if(!roundOrder.has(row.round_link_id))roundOrder.set(row.round_link_id,roundOrder.size);
     if (row.segment_id == null || row.code == null || row.name == null || row.segment_sequence == null) continue;
     const segmentId = Number(row.segment_id);
     let segment = bySegment.get(segmentId);
@@ -88,7 +86,7 @@ async function readSegments(env: Env, stageId: number) {
         code: row.code,
         name: row.name,
         sequence: Number(row.segment_sequence),
-        globalMiniDay: roundOrder.get(row.round_link_id)! * 3 + Number(row.segment_sequence),
+        globalMiniDay: (Number(row.round_sequence)-1)*3+Number(row.segment_sequence),
         roundLinkId: Number(row.round_link_id),
         roundId: Number(row.round_id),
         roundName: row.round_name,
