@@ -2,6 +2,7 @@ import {isHistoricalFriendly} from '../src/historical-competition-family';
 import {documentedHistoryGroups} from '../src/historical-group-catalog';
 import {archiveMatchStage,archivePublicDescription} from '../src/archive-history-view';
 import {scoringAverage} from '../src/scoring-average';
+import {scoreEntrySegment} from './competition-total-groups';
 import type {Env} from './index';
 import {activeHistoricalArchives,archivedUserKey,historicalIdentityResolver,historicalStats} from './historical-archive';
 
@@ -185,6 +186,63 @@ async function teamRead(db:D1Database,id:string){
  AND (enemy.valid_from_round_id IS NULL OR enemy.valid_from_round_id<=l.round_id) AND (enemy.valid_to_round_id IS NULL OR enemy.valid_to_round_id>l.round_id)))
  GROUP BY e.id,enemy.user_id
  ORDER BY s.season_number DESC,e.id DESC`).bind(id).all<RivalRow>();
+
+ // Group fixtures in Copa Total are scored from four finalized matches per mini-date.
+ // They do NOT get admin_confirmed_at/score_a/score_b like knockout encounters.
+ // Read only persisted links, original fixtures, official predictions and scores.
+ const totalGroupFixtures=await db.prepare(`SELECT DISTINCT e.id,s.season_number AS seasonNumber,c.code AS competitionCode,
+ c.display_name AS competitionName,st.name AS stageName,r.name || ' · Mini fecha ' || ((l.sequence-1)*3+seg.sequence) AS roundName,
+ enemy.user_id AS opponentId,COALESCE(tp.team_name,'Equipo de '||u.full_name) AS opponentName,
+ u.full_name AS opponentParticipantName,tp.shield_url AS opponentShieldUrl,
+ e.segment_id AS segmentId,mine.entry_id AS ownEntryId,enemy.entry_id AS rivalEntryId,mine.user_id AS ownUserId
+ FROM competition_encounters e
+ JOIN competition_stages st ON st.id=e.stage_id
+ JOIN competitions c ON c.id=st.competition_id AND c.code='COPA_TOTAL'
+ JOIN tafa_seasons s ON s.id=c.season_id
+ JOIN competition_round_segments seg ON seg.id=e.segment_id
+ JOIN competition_round_links l ON l.id=e.round_link_id AND l.id=seg.round_link_id AND l.stage_id=st.id AND l.purpose='NORMAL'
+ JOIN rounds r ON r.id=l.round_id AND r.status='finished'
+ JOIN competition_entry_members mine ON mine.entry_id IN (e.entry_a_id,e.entry_b_id) AND mine.user_id=?
+ JOIN competition_entry_members enemy ON enemy.entry_id=CASE WHEN mine.entry_id=e.entry_a_id THEN e.entry_b_id ELSE e.entry_a_id END
+ JOIN users u ON u.id=enemy.user_id
+ LEFT JOIN team_profiles tp ON tp.user_id=u.id
+ WHERE st.stage_type='ROUND_ROBIN_GROUPS' AND e.status<>'cancelled'
+ AND enemy.user_id<>mine.user_id
+ AND NOT (e.admin_confirmed_at IS NOT NULL AND e.status='finished' AND e.score_a IS NOT NULL AND e.score_b IS NOT NULL)
+ AND (mine.valid_from_round_id IS NULL OR mine.valid_from_round_id<=l.round_id)
+ AND (mine.valid_to_round_id IS NULL OR mine.valid_to_round_id>l.round_id)
+ AND (enemy.valid_from_round_id IS NULL OR enemy.valid_from_round_id<=l.round_id)
+ AND (enemy.valid_to_round_id IS NULL OR enemy.valid_to_round_id>l.round_id)
+ AND (SELECT COUNT(*) FROM competition_round_segment_matches sm WHERE sm.segment_id=e.segment_id)=4
+ AND (SELECT COUNT(*) FROM competition_round_segment_matches sm JOIN matches m ON m.id=sm.match_id
+      WHERE sm.segment_id=e.segment_id AND m.round_id=l.round_id
+      AND (m.result_finalized_at IS NOT NULL OR m.is_void=1))=4
+ ORDER BY s.season_number DESC,e.id DESC`).bind(id).all<{
+  id:number;seasonNumber:number;competitionCode:string;competitionName:string;stageName:string;roundName:string;
+  opponentId:string;opponentName:string;opponentParticipantName:string;opponentShieldUrl:string|null;
+  segmentId:number;ownEntryId:number;rivalEntryId:number;ownUserId:string;
+ }>();
+ const totalGroupHistory:RivalRow[]=[];
+ for(const e of totalGroupFixtures.results??[]){
+   const [own,rival,fulls]=await Promise.all([
+     scoreEntrySegment({DB:db},e.ownEntryId,e.segmentId),
+     scoreEntrySegment({DB:db},e.rivalEntryId,e.segmentId),
+     db.prepare(`SELECT CASE WHEN COUNT(ps.prediction_id)=0 THEN NULL
+      ELSE SUM(CASE WHEN ps.base_points=3 THEN 1 ELSE 0 END) END AS plenos
+      FROM competition_round_segment_matches sm
+      LEFT JOIN official_predictions op ON op.match_id=sm.match_id AND op.user_id=?
+      LEFT JOIN prediction_scores ps ON ps.prediction_id=op.id AND ps.is_provisional=0
+      WHERE sm.segment_id=?`).bind(e.ownUserId,e.segmentId).first<{plenos:number|null}>(),
+   ]);
+   if(!own.complete||!rival.complete)continue;
+   const outcome=own.points>rival.points?'win':own.points<rival.points?'loss':'draw';
+   totalGroupHistory.push({id:e.id,seasonNumber:e.seasonNumber,competitionCode:e.competitionCode,
+     competitionName:e.competitionName,stageName:e.stageName,roundName:e.roundName,
+     opponentId:e.opponentId,opponentName:e.opponentName,opponentParticipantName:e.opponentParticipantName,
+     opponentShieldUrl:e.opponentShieldUrl,scoreBasis:'INDIVIDUAL',resolution:null,
+     outcome,ownPoints:own.points,rivalPoints:rival.points,plenos:fulls?.plenos??null});
+ }
+
  const historicMatches=archives.flatMap(({data})=>data.matches.flatMap((m,index)=>{
    const a=resolve(data,m.aKey),b=resolve(data,m.bKey);
    if(a===b||(a!==id&&b!==id))return [];
@@ -233,7 +291,7 @@ async function teamRead(db:D1Database,id:string){
  return {identity:{...identity,foundedSeason:founding,teamName:identity.teamName??'Equipo de '+identity.participantName},division,
    stats:{...combinedStats,averagePoints},titles:[...(titles.results??[]),...historicTitles].map(t=>({...t,name:t.name.replace(/^Copa de Campeones$/i,'Copa Campeones')})),
    rankings:{general:{current:generalEntry?Number(generalEntry.position):null,best:generalBest},iffhs:iffhsRank},
-   encounters:[...(encounters.results??[]),...historicMatches],historicalMovements:historicMovements,historicalSeasons};
+   encounters:[...(encounters.results??[]),...totalGroupHistory,...historicMatches],historicalMovements:historicMovements,historicalSeasons};
 
 }
 export async function handleTeamPage(request:Request,env:Env):Promise<Response|null>{
