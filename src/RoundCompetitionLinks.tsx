@@ -3,7 +3,7 @@ import {cupApi} from './cup-ab-api';
 type Stage={code:string;segmentCount:number;id:number;competitionId:number;name:string;type:string;competitionName:string;seasonNumber:number};
 type Link={segmentCount?:number;id:number;competitionId:number;stageId:number;purpose:string;competitionName:string;stageName:string;sequence:number};
 type Encounter={id:number;stageId:number;slot:string;roundLinkId:number|null;roundId:number|null;nameA:string|null;nameB:string|null};
-type Data={stages:Stage[];links:Link[];encounters:Encounter[];lockedReason:string|null};
+type Data={stages:Stage[];links:Link[];encounters:Encounter[];lockedReason:string|null;audit?:{round:{name:string;status:string;matchCount:number;finalizedCount:number}|null;predictions:{officialCount:number;scoredCount:number}|null;warnings:string[]}};
 type Round={id:number;name:string;status:string};
 const base='/api/admin/competition-engine';
 async function readLinks(roundId:number):Promise<Data>{
@@ -23,6 +23,12 @@ export default function RoundCompetitionLinks({roundId,rounds}:{roundId:number;r
   {error&&<p role="alert">{error}</p>}
   {!data&&!error&&<p role="status">Cargando competencias…</p>}
   {data?.lockedReason&&<p role="status">{data.lockedReason}</p>}
+  {data?.audit&&<section aria-label="Revisión de imputación de competencias">
+    <h3>Revisión de la Fecha</h3>
+    <p>{data.audit.round?.name??'Fecha'} · Partidos: {data.audit.round?.matchCount??0}/12 · Resultados definitivos: {data.audit.round?.finalizedCount??0}/12 · Pronósticos oficiales: {data.audit.predictions?.officialCount??0} · Puntajes calculados: {data.audit.predictions?.scoredCount??0}.</p>
+    {data.audit.warnings.length?data.audit.warnings.map((w,i)=><p role="alert" key={i}>{w}</p>):<p>Sin inconsistencias detectadas en los vínculos existentes. Esto no confirma que todas las competencias esperadas estén vinculadas.</p>}
+    <p>Competencias vinculadas: {data.links.filter(l=>l.purpose==='NORMAL').map(l=>l.competitionName).join(', ')||'ninguna'}. Revisá también las que debían jugarse y todavía no figuran.</p>
+  </section>}
   {data&&<>
    <label className="field">Competencia y fase
     <select value={stage} disabled={locked} onChange={e=>setStage(e.target.value)}>
