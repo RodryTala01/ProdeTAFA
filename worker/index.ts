@@ -495,7 +495,13 @@ export default {
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil((async () => {
-      await syncEligibleRounds(env);
+      // A result-sync error must not prevent acquisition of a future date requested
+      // from Admin. These jobs are independent and must fail separately.
+      try {
+        await syncEligibleRounds(env);
+      } catch (caught) {
+        console.error('Round result sync failed', caught instanceof Error ? caught.message : 'Error desconocido');
+      }
       try {
         const plan = await getPromiedosWorkPlan(env.DB);
         const result = await dispatchPromiedosRefresh(plan, env.GITHUB_ACTIONS_TOKEN);
